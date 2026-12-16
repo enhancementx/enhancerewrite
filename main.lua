@@ -1,15 +1,16 @@
--- Constants.
+if shared.EnhancementAuthed ~= true then
+	return warn("[enhancement] main.lua only runs through init.lua with a valid key")
+end
+
 local BEDWARS_GAME_ID = 2619619496
 local DIRECTORY = shared.enhancementdev and "enhancementdev" or "enhancement"
 
--- State.
 local queueOnTeleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
 
 if game.GameId ~= BEDWARS_GAME_ID then
 	return warn("[enhancement] only BedWars is supported")
 end
 
--- Remove any previous instance before loading again.
 if shared.vape then
 	pcall(function()
 		shared.vape:Uninject()
@@ -18,7 +19,6 @@ if shared.vape then
 	shared.vape = nil
 end
 
--- Reload the script after teleports.
 if queueOnTeleport and not shared.EnhanceTeleportQueued then
 	shared.EnhanceTeleportQueued = true
 

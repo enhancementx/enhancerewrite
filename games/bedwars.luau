@@ -1,3 +1,79 @@
+-- Loader: sync assets from the repo, then run BedWars.
+do
+	local REPO = "enhancementx/enhancerewrite"
+	local BRANCH = "main"
+	local DIRECTORY = "enhancement"
+	local SKIP = { ["README.md"] = true, ["upload.bat"] = true, [".gitignore"] = true }
+
+	if game.GameId ~= 2619619496 then
+		warn("[enhancement] only BedWars is supported")
+		return
+	end
+
+	if not isfolder(DIRECTORY) then
+		makefolder(DIRECTORY)
+	end
+
+	-- Asset sync never stops the script; a failure just uses the files already on disk.
+	pcall(function()
+		local okTree, response = pcall(request, {
+			Url = `https://api.github.com/repos/{REPO}/git/trees/{BRANCH}?recursive=1`,
+			Method = "GET",
+		})
+		if not okTree or type(response) ~= "table" or response.StatusCode ~= 200 then
+			warn("[enhancement] could not reach GitHub, using local files")
+			return
+		end
+
+		local tree = game:GetService("HttpService"):JSONDecode(response.Body)
+		local shaPath = DIRECTORY .. "/commit.txt"
+
+		-- Only assets download, and only when missing, so profiles and GUI settings stay.
+		local missing = {}
+		for _, entry in tree.tree do
+			local path = entry.path
+			if entry.type ~= "blob" or SKIP[path] or path:find("^games/") or path:find("^dropdown/profiles/") then
+				continue
+			end
+
+			local localPath = DIRECTORY .. "/" .. path
+			if isfile(localPath) then
+				continue
+			end
+
+			local current = DIRECTORY
+			for segment in path:gmatch("([^/]+)/") do
+				current = current .. "/" .. segment
+				if not isfolder(current) then
+					makefolder(current)
+				end
+			end
+
+			table.insert(missing, { path = path, localPath = localPath })
+		end
+
+		-- Download one file at a time; many simultaneous requests crash on mobile.
+		local failed = 0
+		for _, item in missing do
+			local okFile, file = pcall(request, {
+				Url = `https://raw.githubusercontent.com/{REPO}/{BRANCH}/{item.path}`,
+				Method = "GET",
+			})
+			if okFile and type(file) == "table" and file.StatusCode == 200 then
+				pcall(writefile, item.localPath, file.Body)
+			else
+				failed += 1
+			end
+		end
+
+		if failed > 0 then
+			warn("[enhancement] " .. failed .. " asset files failed to download")
+		else
+			writefile(shaPath, tree.sha)
+		end
+	end)
+end
+
 -- Enhancement (BedWars)
 -- Formatted from the minified bundle. Local names are still short because the original names were stripped.
 -- Bundled modules are marked with "-- module:" comments.
@@ -6358,11 +6434,21 @@ K.Window = (function()
 		})
 		local at = ac.New("ImageLabel", {
 			BackgroundTransparency = 1,
-			Image = aq:Icon("v4mini"),
 			ImageColor3 = aq:Color(),
 			Position = o.new(1, -1, 0, 0),
 			Size = o.fromOffset(23, 16),
 			Parent = as,
+		}, {
+			ac.Corner(4),
+			ac.New("UIStroke", { ApplyStrokeMode = q.ApplyStrokeMode.Border, Color = aq:Color(), Thickness = 1.5 }),
+			ac.New("TextLabel", {
+				BackgroundTransparency = 1,
+				FontFace = Font.new(aa.Font.Family, q.FontWeight.Bold),
+				Size = o.fromScale(1, 1),
+				Text = "V4",
+				TextColor3 = aq:Color(),
+				TextSize = 11,
+			}),
 		})
 		-- Draw the name as text when the logo image fails to load.
 		local logoText
@@ -7794,8 +7880,8 @@ K.Search = function(aq, ar)
 	local au = ac.New("ImageButton", {
 		AutoButtonColor = false,
 		BackgroundTransparency = 1,
-		Image = aq:Icon("legit_switch"),
-		ImageColor3 = aq:Color(),
+		Image = aq:Icon("legit_switch") ~= "" and aq:Icon("legit_switch") or aq:Icon("legit_mode_icon"),
+		ImageColor3 = aa.Text,
 		Position = o.fromOffset(8, 11),
 		Size = o.fromOffset(29, 16),
 		Parent = at,
@@ -9832,11 +9918,21 @@ K.TextGUI = function(ar, as)
 	local a1 = ac.New("ImageLabel", {
 		BackgroundColor3 = m.new(),
 		BackgroundTransparency = 1,
-		Image = ar:Icon("v4"),
 		Name = "Logo2",
 		Position = o.new(1, -1, 0, 0),
 		Size = o.fromOffset(35, 24),
 		Parent = a0,
+	}, {
+		ac.Corner(6),
+		ac.New("UIStroke", { ApplyStrokeMode = q.ApplyStrokeMode.Border, Color = m.new(1, 1, 1), Thickness = 2 }),
+		ac.New("TextLabel", {
+			BackgroundTransparency = 1,
+			FontFace = Font.new(aa.Font.Family, q.FontWeight.Bold),
+			Size = o.fromScale(1, 1),
+			Text = "V4",
+			TextColor3 = m.new(1, 1, 1),
+			TextSize = 14,
+		}),
 	})
 	-- Draw the name as text when the logo image fails to load.
 	local logoFallback
@@ -42755,12 +42851,29 @@ else
 								a7.Proof = a6.Back
 							end
 							local bg = a7.Pending and a9 - a7.Sent > ba.Lost
+							-- A rejected hit never confirms, and the witness invoke can be slow or unavailable.
+							local ConfirmDeadline =
+								a.clamp(a.max(a6.Median, a7.Low * 2) + 0.12, a7.Stride * ba.Tick, ba.Lost)
 							local bh = a7.Pending
 								and not bg
 								and not bf
-								and a7.Proof > 0
-								and a9 > a7.Proof + a.min(a.max(ba.Tick, a7.Frame) * 2, 0.1)
+								and (
+									a7.Proof > 0 and a9 > a7.Proof + a.min(a.max(ba.Tick, a7.Frame) * 2, 0.1)
+									or a9 - a7.Sent > ConfirmDeadline
+								)
 							if bg or bh then
+								if y(getgenv) == "function" and getgenv().KaDebug then
+									warn(
+										string.format(
+											"[ka] unconfirmed hit dropped after %.3fs, proof=%s, deadline=%.3f, median=%.3f, low=%.3f",
+											a9 - a7.Sent,
+											tostring(a7.Proof > 0),
+											ConfirmDeadline,
+											a6.Median,
+											a7.Low
+										)
+									)
+								end
 								a7.Pending, a7.Count, a7.Probe = false, 0, true
 								a7.Held = bh and a7.Sent + a7.Pace * ba.Tick + ba.Margin or 0
 								if bh or a9 - a7.Sent < ba.Wait then
@@ -64890,621 +65003,72 @@ Velocity - Every second press gives you a normal jump's worth of upward speed]],
 			end
 			return cc.new()
 		end)()
-		do
-			local cc, cd = B(function()
-				local cc = av.Cat
-				local cd = K.Services
-				local ce = K.Trail2
-				local cf = K.Leap
-				local cg = K.Scan
-				local ch = K.Pick
-				local ci = K.Face
-				local cj = K.Ghost
-				local ck = K.Attack
-				local cl = K.Watch2
-				local cm = K.Patch
-				local cn = K.Animate
-				local co = K.SwordEffect
-				local cp = K.ServerRequest
-				local cq = K.Boxes
-				local cr = K.Particles
-				local cs
-				local ct
-				local cu, cv
-				local cw, cx, cy, cz, cA, cB, cC, cD
-				local cE, cF, cG, cH, cI
-				local cJ, cK, cL, cM
-				local cN, cO, cP, cQ, cR, cS
-				local function Show(cT, cU)
-					for cV, cW in cT do
-						if cW and cW.Object then
-							cW.Object.Visible = cU
-						end
-					end
-				end
-				local function IsHeld()
-					if
-						not ct.Mouse.Enabled or cd.UserInputService:IsMouseButtonPressed(q.UserInputType.MouseButton1)
-					then
-						return true
-					end
-					return cd.UserInputService.TouchEnabled
-						and not cd.UserInputService.MouseEnabled
-						and F()
-								- (bX.Controllers.SwordController and bX.Controllers.SwordController.lastSwing or 0)
-							< 0.3
-				end
-				local function IsBlocked(cT)
-					if
-						(not cT and not ct.LegitAura.Enabled)
-						or (ct.AFKCheck.Enabled and F() - a5.LastInput >= 30)
-						or (ct.GUI.Enabled and bX.Controllers.AppController:isLayerOpen(bX.Instances.Layers.MAIN))
-					then
-						return true
-					end
-					if not ct.Attackable.Enabled then
-						return false
-					end
-					return not aR.Alive
-						or (aR.Character:GetAttribute("StunnedUntilTime") or 0) > cd.Workspace:GetServerTimeNow()
-						or aR.Character:FindFirstChild("elk") ~= nil
-						or bX.Controllers.StatusEffectUtil:isActive(aR.Character, "frozen")
-				end
-				local function GetSword(cT)
-					if cT or not aR.Alive then
-						return nil
-					end
-					local cU = ct.Limit.Enabled and bX.Storage.Inventory.inventory.hand or bX.Storage.Tools.Sword
-					if
-						cU
-						and (
-							not cU.tool
-							or (
-								ct.Limit.Enabled
-								and (
-									bX.Storage.Hand.Type ~= "sword"
-									or (bX.Controllers.DaoController and bX.Controllers.DaoController.chargingMaid)
-								)
-							)
-						)
-					then
-						return nil
-					end
-					return cU
-				end
-				cs = cc.Categories.Blatant:CreateModule({
-					Name = "Killaura",
-					Function = function(cT)
-						if cT then
-							a5.Session += 1
-							a5.LastInput = F()
-							local cU = a5.Session
-							a5:Reset()
-							a5.SwingCooldown, a5.LastHit, a5.Spent = 0, 0, -1
-							a5.Native, a5.RollAt, a5.ValidAt, a5.Covered = 0, 0, a.huge, false
-							a5.Chosen, a5.Struck, a5.Gripped, a5.GripAt = nil, nil, nil, 0
-							co:Install(cs, ct, cU)
-							cs:Clean(b6.Observe(function()
-								return ct.FastHits.Enabled
-							end))
-							cs:Clean(function()
-								cf:Disconnect()
-							end)
-							b8:Bind(cs)
-							for cV, cW in { cd.UserInputService.InputBegan, cd.UserInputService.InputChanged } do
-								cs:Clean(cW:Connect(function(cX)
-									if cX.UserInputType ~= q.UserInputType.MouseMovement or cX.Delta.Magnitude > 0 then
-										a5.LastInput = F()
-									end
-								end))
-							end
-							if ct.Animation.Enabled then
-								cm:Install(ct)
-								d.spawn(cn.Run, cn, cs, ct, cU)
-							end
-							local cV = bX.Controllers.ClientScript:Get("SwordHit")
-							local cW, cX =
-								B(bX.Controllers.ClientScript.Get, bX.Controllers.ClientScript, "SwordSwingMiss")
-							if not a5.Cast then
-								local cY, cZ =
-									B(bX.Controllers.ClientScript.Get, bX.Controllers.ClientScript, "ProjectileFire")
-								a5.Cast = cY and cZ or nil
-							end
-							cp:Install(cs, ct, cU)
-							local cY, cZ = 0, F()
-							local c_ = {}
-							local c0
-							local c1
-							local c2 = false
-							a5.FrameTime = 0
-							cs:Clean(cd.RunService.PostSimulation:Connect(function(c3)
-								if a5.FrameTime <= 0 then
-									a5.FrameTime = c3
-								end
-								a5.FrameStep, a5.LockFrame = c3, c3
-								a5.Anchor.Frame = a.clamp(c3, 0.001, 0.25)
-								if c2 or not cs.Enabled or a5.Session ~= cU then
-									return
-								end
-								c2 = true
-								cY += 1
-								if F() - cZ >= 0.25 then
-									a5.FrameTime += ((F() - cZ) / cY - a5.FrameTime) * 0.1
-									cY, cZ = 0, F()
-								end
-								local c4 = IsHeld()
-								local c5 = IsBlocked(c4)
-								local c6 = cc.Modules.Fly ~= nil and cc.Modules.Fly.Enabled
-								if aR.Alive then
-									local c7 = aR.Character
-									local c8 = (cd.LocalPlayer.Character and cd.LocalPlayer.Character.PrimaryPart)
-										or aR.RootPart
-									if c8 then
-										ce:Record(c8.Position, e.clock(), c6)
-									end
-									if c7 ~= c0 or not c1 or c1.Parent ~= c7 then
-										c0, c1 = c7, (c7:FindFirstChild("HandInvItem"))
-									end
-									if c1 and c1.Value ~= a5.Gripped then
-										a5.Gripped, a5.GripAt = c1.Value, e.clock()
-									end
-								end
-								local c7 = GetSword(c5)
-								local c8 = c7 and c7.tool and bX.Instances.Items[c7.tool.Name]
-								b.clear(c_)
-								local c9 = false
-								bX.Storage.Attacking = false
-								if c7 and c8 and c8.sword then
-									local da = cd.LocalPlayer
-									local db = (da.Character and da.Character.PrimaryPart) or aR.RootPart
-									local dc = e.clock()
-									cf:Update(aR.Humanoid, dc)
-									local dd = cg:Get(db, dc, ct)
-									if #dd > 0 then
-										a6:Update(db, e.clock(), nil, c6)
-										local de = b9:Calculate(c7, c8, ct)
-										c9 = ch:Select(dd, db, de.RangeLimit, c4, ct, c_)
-										local df = false
-										if #c_ > 0 then
-											if
-												b7.Owner == nil
-												or b7.Owner == "Killaura"
-												or b7.Owner == "Break"
-												or F() >= b7.Expires
-											then
-												df = b7.Equip(c7.tool)
-											else
-												df = b7.Settled(c7.tool)
-											end
-										end
-										ck(cs, ct, c_, c7, c8, db, de, df, cV, cW, cX)
-									end
-								else
-									cg:Reset()
-								end
-								if a5.Anchor.Pending and not bX.Storage.AntiHit and not (c_[1] and c_[1].Hittable) then
-									if not c9 and #a5.Anchor.Sends > 0 then
-										a5.Anchor.Sends[#a5.Anchor.Sends].Loose = true
-									end
-									a5.Anchor:Due(cd.Workspace:GetServerTimeNow(), e.clock())
-								end
-								if not c9 then
-									a5.ValidAt, a5.Covered, a5.Chosen = a.huge, false, nil
-								end
-								cj(c8, #c_)
-								if #c_ > 0 then
-									a5.ContinueUntil = F() + ct.ContinueSwing:GetRandomValue() / 1000
-								elseif
-									aR.Alive
-									and c7
-									and c8
-									and c8.sword
-									and F() < a5.ContinueUntil
-									and a5.AnimDelay < F()
-									and not ct.Swing.Enabled
-									and not ct.LegitAura.Enabled
-								then
-									B(cb.Play, cb, c7, c8, ct)
-									if cW then
-										cX:SendToServer({ weapon = c7.tool, chargeRatio = 0 })
-									end
-								end
-								cq:Update(c_, ct)
-								cr:Update(c_)
-								ci:Track(c_, ct.Face.Enabled)
-								c2 = false
-							end))
-							ci:Bind(cs, ct)
-						else
-							co:Restore()
-							cm:Restore()
-							if b7.Owner == "Killaura" then
-								b7.Owner = nil
-							end
-							cl:Clear()
-							ce:Clear()
-							a6:Reset()
-							cg:Reset()
-							a5:Reset()
-							ci:Reset()
-							bX.Storage.Attacking = false
-							a5.Firing = false
-							a5.LastAttack = 0
-							cq:Clear()
-							cr:Clear()
-							cn:Reset(ct)
-							if cd.UserInputService.TouchEnabled then
-								B(function()
-									cd.LocalPlayer.PlayerGui.MobileUI["2"].Visible = true
-								end)
-							end
-						end
-					end,
-					Tooltip = "Attack players around you\nwithout aiming at them.",
-				})
-				cc:Clean(function()
-					cq:Destroy()
-					cr:Destroy()
-					cl:Clear()
-				end)
-				cs:CreateTargets({ Players = true, NPCs = true })
-				cu = cs:CreateSlider({
-					Name = "Swing range",
-					Min = 1,
-					Max = 40,
-					Default = 40,
-					Suffix = function(cT)
-						return cT == 1 and "stud" or "studs"
-					end,
-				})
-				cv = cs:CreateSlider({
-					Name = "Attack range",
-					Min = 1,
-					Max = 19,
-					Default = 19,
-					Decimal = 10,
-					Suffix = function(cT)
-						return cT == 1 and "stud" or "studs"
-					end,
-					Tooltip = [[Maximum distance to attack a target, including targets above or below you
-Measured where the server sees both of you, so a target running at you has less reach than one running away]],
-				})
-				cs:CreateButton({
-					Name = "Sync to legit ranges",
-					Function = function()
-						local cT = bX.Storage.Tools.Sword
-						local cU = cT and cT.tool and bX.Instances.Items[cT.tool.Name]
-						local cV = cU and cU.sword and cU.sword.attackRange or bX.Storage.SwordDistance
-						cu:SetValue(cV)
-						cv:SetValue(cV)
-					end,
-					Tooltip = [[Drops every range down to what the sword in your toolset actually reaches]],
-				})
-				cs:CreateSlider({ Name = "Max angle", Min = 1, Max = 360, Default = 360 })
-				cs:CreateTwoSlider({
-					Name = "Air hit chance",
-					Min = 0,
-					Max = 100,
-					DefaultMin = 100,
-					DefaultMax = 100,
-					Tooltip = [[Chance to land a hit while the target is off the ground, rolled fresh between the two values on every swing]],
-				})
-				cs:CreateTwoSlider({
-					Name = "Swing time",
-					Min = 0.11,
-					Max = 2,
-					DefaultMin = 0.11,
-					DefaultMax = 0.11,
-					Decimal = 100,
-					Tooltip = [[Seconds between swing animations, rolled fresh between the two values on every swing]],
-				})
-				cs:CreateSlider({
-					Name = "Attack speed",
-					Min = 0,
-					Max = 1,
-					Default = 0,
-					Decimal = 100,
-					Suffix = function(cT)
-						return cT == 1 and "second" or "seconds"
-					end,
-				})
-				local cT = { "Damage", "Distance" }
-				for cU in aR.Sorts do
-					if not b.find(cT, cU) then
-						b.insert(cT, cU)
-					end
-				end
-				cs:CreateDropdown({ Name = "Target Mode", List = cT })
-				cs:CreateToggle({
-					Name = "Fast Hits",
-					Function = function(cU)
-						Show({ cC, cD, cw, cx, cy, cz, cA, cB }, cU)
-					end,
-					Tooltip = "Deals more damage quicker using projectiles",
-				})
-				cw = cs:CreateTextList({
-					Name = "Projectiles",
-					Default = { "arrow", "snowball" },
-					Tooltip = "Projectiles to use for fasthits",
-					Darker = true,
-					Visible = false,
-				})
-				cx = cs:CreateToggle({
-					Name = "Use sophia",
-					Tooltip = [[Also shoots sophia's frost staff, swapping it out of mist mode on its own]],
-					Darker = true,
-					Visible = false,
-				})
-				cy = cs:CreateToggle({
-					Name = "Use whim",
-					Tooltip = [[Also casts whim's magic book, follows whatever element you have cycled]],
-					Darker = true,
-					Visible = false,
-				})
-				cz = cs:CreateToggle({
-					Name = "Use nazar",
-					Tooltip = "Also shoots nazar's life bow, crossbow and headhunter",
-					Darker = true,
-					Visible = false,
-				})
-				cA = cs:CreateToggle({
-					Name = "Use umeko",
-					Tooltip = [[Also throws umeko's chakram, waiting for it to come back between throws]],
-					Darker = true,
-					Visible = false,
-				})
-				cB = cs:CreateToggle({
-					Name = "Use Lasso",
-					Tooltip = [[Also throws lassy's lasso, waiting out its cooldown between throws]],
-					Darker = true,
-					Visible = false,
-				})
-				cC = cs:CreateToggle({ Name = "Legit Switch", Darker = true, Visible = false })
-				cD = cs:CreateSlider({
-					Name = "Fire rate",
-					Min = 0,
-					Max = 2,
-					Default = 0.05,
-					Decimal = 100,
-					Suffix = "seconds",
-					Darker = true,
-					Visible = false,
-				})
-				cs:CreateTwoSlider({
-					Name = "Continue swing",
-					Min = 0,
-					Max = 1000,
-					DefaultMin = 0,
-					DefaultMax = 0,
-					Darker = true,
-					Tooltip = [[Keeps playing the swing animation for a random amount of ms after you stop targeting]],
-				})
-				cs:CreateToggle({ Name = "Require mouse down" })
-				cs:CreateToggle({
-					Name = "AFK check",
-					Tooltip = [[Stops attacking once you have not touched your mouse or keyboard for 30 seconds]],
-				})
-				cs:CreateToggle({ Name = "Attackable check" })
-				cs:CreateToggle({ Name = "No Swing" })
-				cs:CreateToggle({ Name = "GUI check" })
-				cs:CreateToggle({
-					Name = "Show target",
-					Function = function(cU)
-						Show({ cH, cI, cE, cF, cG }, cU)
-						cq:SetEnabled(cU)
-					end,
-				})
-				local cU = { "Bounce" }
-				for cV, cW in q.EasingStyle:GetEnumItems() do
-					if not b.find(cU, cW.Name) and B(t.new, 1, cW) then
-						b.insert(cU, cW.Name)
-					end
-				end
-				cE = cs:CreateDropdown({ Name = "Box Animation", List = cU, Darker = true, Visible = false })
-				cF = cs:CreateSlider({
-					Name = "Start Animation Speed",
-					Min = 0,
-					Max = 10,
-					Default = 0.9,
-					Decimal = 30,
-					Darker = true,
-					Visible = false,
-				})
-				cG = cs:CreateSlider({
-					Name = "End Animation Speed",
-					Min = 0,
-					Max = 10,
-					Default = 1.4,
-					Decimal = 30,
-					Darker = true,
-					Visible = false,
-				})
-				cH = cs:CreateColorSlider({
-					Name = "Target Color",
-					DefaultHue = 0.6,
-					DefaultOpacity = 0.5,
-					Darker = true,
-					Visible = false,
-				})
-				cI = cs:CreateColorSlider({
-					Name = "Attack Color",
-					DefaultOpacity = 0.5,
-					Darker = true,
-					Visible = false,
-				})
-				cs:CreateToggle({
-					Name = "Target particles",
-					Function = function(cV)
-						Show({ cJ, cK, cL, cM }, cV)
-						cr:SetEnabled(cs, cV)
-					end,
-				})
-				cJ = cs:CreateTextBox({
-					Name = "Texture",
-					Default = "rbxassetid://14736249347",
-					Function = function(cV)
-						cr:SetTexture(cV)
-					end,
-					Darker = true,
-					Visible = false,
-				})
-				cK = cs:CreateColorSlider({
-					Name = "Color Begin",
-					Function = function(cV, cW, cX)
-						if cL then
-							cr:SetColor(m.fromHSV(cV, cW, cX), m.fromHSV(cL.Hue, cL.Sat, cL.Value))
-						end
-					end,
-					Darker = true,
-					Visible = false,
-				})
-				cL = cs:CreateColorSlider({
-					Name = "Color End",
-					Function = function(cV, cW, cX)
-						if cK then
-							cr:SetColor(m.fromHSV(cK.Hue, cK.Sat, cK.Value), m.fromHSV(cV, cW, cX))
-						end
-					end,
-					Darker = true,
-					Visible = false,
-				})
-				cM = cs:CreateSlider({
-					Name = "Size",
-					Min = 0,
-					Max = 1,
-					Default = 0.2,
-					Decimal = 100,
-					Function = function(cV)
-						cr:SetSize(cV)
-					end,
-					Darker = true,
-					Visible = false,
-				})
-				cN = cs:CreateToggle({
-					Name = "Face target",
-					Function = function(cV)
-						Show({ cO }, cV)
-						Show({ cP }, cV and cO ~= nil and cO.Enabled)
-					end,
-					Tooltip = "Turns your character toward the target it attacks",
-				})
-				cO = cs:CreateToggle({
-					Name = "Show aim direction",
-					Function = function(cV)
-						Show({ cP }, cV and cN.Enabled)
-					end,
-					Darker = true,
-					Visible = false,
-					Tooltip = [[Draws an arrow at your feet pointing where Face target is actually aiming you]],
-				})
-				cP = cs:CreateColorSlider({
-					Name = "Aim direction color",
-					DefaultHue = 0.44,
-					DefaultSat = 1,
-					DefaultValue = 1,
-					DefaultOpacity = 1,
-					Darker = true,
-					Visible = false,
-				})
-				cs:CreateToggle({
-					Name = "Custom Animation",
-					Function = function(cV)
-						Show({ cQ, cS, cR }, cV)
-						if cs.Enabled then
-							cs:Toggle()
-							cs:Toggle()
-						end
-					end,
-				})
-				local cV = {}
-				for cW in aX do
-					if cW ~= "Normal" then
-						b.insert(cV, cW)
-					end
-				end
-				for cW in aY.Poses do
-					b.insert(cV, cW)
-				end
-				b.sort(cV)
-				b.insert(cV, 1, "Normal")
-				cQ = cs:CreateDropdown({ Name = "Animation Mode", List = cV, Darker = true, Visible = false })
-				cR = cs:CreateSlider({
-					Name = "Animation Speed",
-					Min = 0,
-					Max = 2,
-					Default = 1,
-					Decimal = 10,
-					Darker = true,
-					Visible = false,
-				})
-				cS = cs:CreateToggle({ Name = "No Tween", Darker = true, Visible = false })
-				cs:CreateToggle({
-					Name = "Limit to items",
-					Function = function(cW)
-						if cd.UserInputService.TouchEnabled and cs.Enabled then
-							B(function()
-								cd.LocalPlayer.PlayerGui.MobileUI["2"].Visible = cW
-							end)
-						end
-					end,
-					Tooltip = "Only attacks when the sword is held",
-				})
-				cs:CreateToggle({ Name = "Swing only", Tooltip = "Only attacks while swinging manually" })
-				local cW = cs.Options
-				ct = {
-					Targets = cW.Targets,
-					Sort = cW["Target Mode"],
-					SwingRange = cu,
-					AttackRange = cv,
-					AngleSlider = cW["Max angle"],
-					AirHits = cW["Air hit chance"],
-					SwingTime = cW["Swing time"],
-					AttackSpeed = cW["Attack speed"],
-					MaxTargets = { Value = 1 },
-					FastHits = cW["Fast Hits"],
-					Whitelist = cw,
-					UseSophia = cx,
-					UseWhim = cy,
-					UseNazar = cz,
-					UseUmeko = cA,
-					UseLasso = cB,
-					Legit = cC,
-					FireRate = cD,
-					ContinueSwing = cW["Continue swing"],
-					Mouse = cW["Require mouse down"],
-					AFKCheck = cW["AFK check"],
-					Attackable = cW["Attackable check"],
-					Swing = cW["No Swing"],
-					GUI = cW["GUI check"],
-					ShowTarget = cW["Show target"],
-					BoxAttackTween = cE,
-					BoxAttackSpeed = cF,
-					BoxAttackSpeedEnd = cG,
-					BoxSwingColor = cH,
-					BoxAttackColor = cI,
-					TargetParticles = cW["Target particles"],
-					ParticleTexture = cJ,
-					ParticleColor1 = cK,
-					ParticleColor2 = cL,
-					ParticleSize = cM,
-					Face = cN,
-					ShowAim = cO,
-					AimColor = cP,
-					Animation = cW["Custom Animation"],
-					AnimationMode = cQ,
-					AnimationSpeed = cR,
-					AnimationTween = cS,
-					Limit = cW["Limit to items"],
-					LegitAura = cW["Swing only"],
-				}
-				cs.Anchor = a5.Anchor
-			end)
-			if cc then
-				K.Killaura = cd
-			else
-				G([[[enhancement] games/bedwars/main/options/Blatant/Killaura/init failed to load: ]] .. z(cd))
-			end
-		end
+		do local cc,cd=B(function()local cc=
+av.Cat local cd=K.Services local ce=K.Trail2 local cf=K.Leap local cg=K.Scan local ch=K.Pick local ci=K.Face local cj=K.Ghost local ck=K.Attack local cl=K.Watch2 local cm=K.Patch local cn=K.Animate
+local co=K.SwordEffect local cp=K.ServerRequest local cq=K.Boxes local cr=K.Particles local cs local ct local cu,cv local cw,cx,cy,cz,cA,cB,cC,cD local cE,cF,cG,cH,cI local cJ,cK,cL,cM local cN,cO,cP,
+cQ,cR,cS local function Show(cT,cU)for cV,cW in cT do if cW and cW.Object then cW.Object.Visible=cU end end end local function IsHeld()if not ct.Mouse.Enabled or cd.UserInputService:
+IsMouseButtonPressed(q.UserInputType.MouseButton1)then return true end return cd.UserInputService.TouchEnabled and not cd.UserInputService.MouseEnabled and F()-(bX.Controllers.SwordController and bX.
+Controllers.SwordController.lastSwing or 0)<0.3 end local function IsBlocked(cT)if(not cT and not ct.LegitAura.Enabled)or(ct.AFKCheck.Enabled and F()-a5.LastInput>=30)or(ct.GUI.Enabled and bX.
+Controllers.AppController:isLayerOpen(bX.Instances.Layers.MAIN))then return true end if not ct.Attackable.Enabled then return false end return not aR.Alive or(aR.Character:GetAttribute
+'StunnedUntilTime'or 0)>cd.Workspace:GetServerTimeNow()or aR.Character:FindFirstChild'elk'~=nil or bX.Controllers.StatusEffectUtil:isActive(aR.Character,'frozen')end local function GetSword(cT)if cT
+or not aR.Alive then return nil end local cU=ct.Limit.Enabled and bX.Storage.Inventory.inventory.hand or bX.Storage.Tools.Sword if cU and(not cU.tool or(ct.Limit.Enabled and(bX.Storage.Hand.Type~=
+'sword'or(bX.Controllers.DaoController and bX.Controllers.DaoController.chargingMaid))))then return nil end return cU end cs=cc.Categories.Blatant:CreateModule{Name='Killaura',Function=function(cT)if
+cT then a5.Session+=1 a5.LastInput=F()local cU=a5.Session a5:Reset()a5.SwingCooldown,a5.LastHit,a5.Spent=0,0,-1 a5.Native,a5.RollAt,a5.ValidAt,a5.Covered=0,0,a.huge,false a5.Chosen,a5.Struck,a5.
+Gripped,a5.GripAt=nil,nil,nil,0 co:Install(cs,ct,cU)cs:Clean(b6.Observe(function()return ct.FastHits.Enabled end))cs:Clean(function()cf:Disconnect()end)b8:Bind(cs)for cV,cW in{cd.UserInputService.
+InputBegan,cd.UserInputService.InputChanged}do cs:Clean(cW:Connect(function(cX)if cX.UserInputType~=q.UserInputType.MouseMovement or cX.Delta.Magnitude>0 then a5.LastInput=F()end end))end if ct.
+Animation.Enabled then cm:Install(ct)d.spawn(cn.Run,cn,cs,ct,cU)end local cV=bX.Controllers.ClientScript:Get'SwordHit'local cW,cX=B(bX.Controllers.ClientScript.Get,bX.Controllers.ClientScript,
+'SwordSwingMiss')if not a5.Cast then local cY,cZ=B(bX.Controllers.ClientScript.Get,bX.Controllers.ClientScript,'ProjectileFire')a5.Cast=cY and cZ or nil end cp:Install(cs,ct,cU)local cY,cZ=0,F()local
+c_={}local c0 local c1 local c2=false a5.FrameTime=0 cs:Clean(cd.RunService.PostSimulation:Connect(function(c3)if a5.FrameTime<=0 then a5.FrameTime=c3 end a5.FrameStep,a5.LockFrame=c3,c3 a5.Anchor.
+Frame=a.clamp(c3,0.001,0.25)if c2 or not cs.Enabled or a5.Session~=cU then return end c2=true cY+=1 if F()-cZ>=0.25 then a5.FrameTime+=((F()-cZ)/cY-a5.FrameTime)*0.1 cY,cZ=0,F()end local c4=IsHeld()
+local c5=IsBlocked(c4)local c6=cc.Modules.Fly~=nil and cc.Modules.Fly.Enabled if aR.Alive then local c7=aR.Character local c8=(cd.LocalPlayer.Character and cd.LocalPlayer.Character.PrimaryPart)or aR.
+RootPart if c8 then ce:Record(c8.Position,e.clock(),c6)end if c7~=c0 or not c1 or c1.Parent~=c7 then c0,c1=c7,(c7:FindFirstChild'HandInvItem')end if c1 and c1.Value~=a5.Gripped then a5.Gripped,a5.
+GripAt=c1.Value,e.clock()end end local c7=GetSword(c5)local c8=c7 and c7.tool and bX.Instances.Items[c7.tool.Name]b.clear(c_)local c9=false bX.Storage.Attacking=false if c7 and c8 and c8.sword then
+local da=cd.LocalPlayer local db=(da.Character and da.Character.PrimaryPart)or aR.RootPart local dc=e.clock()cf:Update(aR.Humanoid,dc)local dd=cg:Get(db,dc,ct)if#dd>0 then a6:Update(db,e.clock(),nil,
+c6)local de=b9:Calculate(c7,c8,ct)c9=ch:Select(dd,db,de.RangeLimit,c4,ct,c_)local df=false if#c_>0 then if b7.Owner==nil or b7.Owner=='Killaura'or b7.Owner=='Break'or F()>=b7.Expires then df=b7.Equip(
+c7.tool)else df=b7.Settled(c7.tool)end end ck(cs,ct,c_,c7,c8,db,de,df,cV,cW,cX)end else cg:Reset()end if a5.Anchor.Pending and not bX.Storage.AntiHit and not(c_[1]and c_[1].Hittable)then if not c9 and
+#a5.Anchor.Sends>0 then a5.Anchor.Sends[#a5.Anchor.Sends].Loose=true end a5.Anchor:Due(cd.Workspace:GetServerTimeNow(),e.clock())end if not c9 then a5.ValidAt,a5.Covered,a5.Chosen=a.huge,false,nil end
+cj(c8,#c_)if#c_>0 then a5.ContinueUntil=F()+ct.ContinueSwing:GetRandomValue()/1000 elseif aR.Alive and c7 and c8 and c8.sword and F()<a5.ContinueUntil and a5.AnimDelay<F()and not ct.Swing.Enabled and
+not ct.LegitAura.Enabled then B(cb.Play,cb,c7,c8,ct)if cW then cX:SendToServer{weapon=c7.tool,chargeRatio=0}end end cq:Update(c_,ct)cr:Update(c_)ci:Track(c_,ct.Face.Enabled)c2=false end))ci:Bind(cs,ct
+)else co:Restore()cm:Restore()if b7.Owner=='Killaura'then b7.Owner=nil end cl:Clear()ce:Clear()a6:Reset()cg:Reset()a5:Reset()ci:Reset()bX.Storage.Attacking=false a5.Firing=false a5.LastAttack=0 cq:
+Clear()cr:Clear()cn:Reset(ct)if cd.UserInputService.TouchEnabled then B(function()cd.LocalPlayer.PlayerGui.MobileUI['2'].Visible=true end)end end end,Tooltip=
+'Attack players around you\nwithout aiming at them.'}cc:Clean(function()cq:Destroy()cr:Destroy()cl:Clear()end)cs:CreateTargets{Players=true,NPCs=true}cu=cs:CreateSlider{Name='Swing range',Min=1,Max=40
+,Default=40,Suffix=function(cT)return cT==1 and'stud'or'studs'end}cv=cs:CreateSlider{Name='Attack range',Min=1,Max=19,Default=19,Decimal=10,Suffix=function(cT)return cT==1 and'stud'or'studs'end,
+Tooltip=[[Maximum distance to attack a target, including targets above or below you
+Measured where the server sees both of you, so a target running at you has less reach than one running away]]}cs:
+CreateButton{Name='Sync to legit ranges',Function=function()local cT=bX.Storage.Tools.Sword local cU=cT and cT.tool and bX.Instances.Items[cT.tool.Name]local cV=cU and cU.sword and cU.sword.
+attackRange or bX.Storage.SwordDistance cu:SetValue(cV)cv:SetValue(cV)end,Tooltip=[[Drops every range down to what the sword in your toolset actually reaches]]}cs:CreateSlider{Name='Max angle',Min=1,
+Max=360,Default=360}cs:CreateTwoSlider{Name='Air hit chance',Min=0,Max=100,DefaultMin=100,DefaultMax=100,Tooltip=
+[[Chance to land a hit while the target is off the ground, rolled fresh between the two values on every swing]]}cs:CreateTwoSlider{Name='Swing time',Min=0.11,Max=2,DefaultMin=0.11,DefaultMax=0.11,
+Decimal=100,Tooltip=[[Seconds between swing animations, rolled fresh between the two values on every swing]]}cs:CreateSlider{Name='Attack speed',Min=0,Max=1,Default=0,Decimal=100,Suffix=function(cT)
+return cT==1 and'second'or'seconds'end}local cT={'Damage','Distance'}for cU in aR.Sorts do if not b.find(cT,cU)then b.insert(cT,cU)end end cs:CreateDropdown{Name='Target Mode',List=cT}cs:CreateToggle{
+Name='Fast Hits',Function=function(cU)Show({cC,cD,cw,cx,cy,cz,cA,cB},cU)end,Tooltip='Deals more damage quicker using projectiles'}cw=cs:CreateTextList{Name='Projectiles',Default={'arrow','snowball'},
+Tooltip='Projectiles to use for fasthits',Darker=true,Visible=false}cx=cs:CreateToggle{Name='Use sophia',Tooltip=[[Also shoots sophia's frost staff, swapping it out of mist mode on its own]],Darker=
+true,Visible=false}cy=cs:CreateToggle{Name='Use whim',Tooltip=[[Also casts whim's magic book, follows whatever element you have cycled]],Darker=true,Visible=false}cz=cs:CreateToggle{Name='Use nazar',
+Tooltip="Also shoots nazar's life bow, crossbow and headhunter",Darker=true,Visible=false}cA=cs:CreateToggle{Name='Use umeko',Tooltip=
+[[Also throws umeko's chakram, waiting for it to come back between throws]],Darker=true,Visible=false}cB=cs:CreateToggle{Name='Use Lasso',Tooltip=
+[[Also throws lassy's lasso, waiting out its cooldown between throws]],Darker=true,Visible=false}cC=cs:CreateToggle{Name='Legit Switch',Darker=true,Visible=false}cD=cs:CreateSlider{Name='Fire rate',
+Min=0,Max=2,Default=0.05,Decimal=100,Suffix='seconds',Darker=true,Visible=false}cs:CreateTwoSlider{Name='Continue swing',Min=0,Max=1000,DefaultMin=0,DefaultMax=0,Darker=true,Tooltip=
+[[Keeps playing the swing animation for a random amount of ms after you stop targeting]]}cs:CreateToggle{Name='Require mouse down'}cs:CreateToggle{Name='AFK check',Tooltip=
+[[Stops attacking once you have not touched your mouse or keyboard for 30 seconds]]}cs:CreateToggle{Name='Attackable check'}cs:CreateToggle{Name='No Swing'}cs:CreateToggle{Name='GUI check'}cs:
+CreateToggle{Name='Show target',Function=function(cU)Show({cH,cI,cE,cF,cG},cU)cq:SetEnabled(cU)end}local cU={'Bounce'}for cV,cW in q.EasingStyle:GetEnumItems()do if not b.find(cU,cW.Name)and B(t.new,1
+,cW)then b.insert(cU,cW.Name)end end cE=cs:CreateDropdown{Name='Box Animation',List=cU,Darker=true,Visible=false}cF=cs:CreateSlider{Name='Start Animation Speed',Min=0,Max=10,Default=0.9,Decimal=30,
+Darker=true,Visible=false}cG=cs:CreateSlider{Name='End Animation Speed',Min=0,Max=10,Default=1.4,Decimal=30,Darker=true,Visible=false}cH=cs:CreateColorSlider{Name='Target Color',DefaultHue=0.6,
+DefaultOpacity=0.5,Darker=true,Visible=false}cI=cs:CreateColorSlider{Name='Attack Color',DefaultOpacity=0.5,Darker=true,Visible=false}cs:CreateToggle{Name='Target particles',Function=function(cV)Show(
+{cJ,cK,cL,cM},cV)cr:SetEnabled(cs,cV)end}cJ=cs:CreateTextBox{Name='Texture',Default='rbxassetid://14736249347',Function=function(cV)cr:SetTexture(cV)end,Darker=true,Visible=false}cK=cs:
+CreateColorSlider{Name='Color Begin',Function=function(cV,cW,cX)if cL then cr:SetColor(m.fromHSV(cV,cW,cX),m.fromHSV(cL.Hue,cL.Sat,cL.Value))end end,Darker=true,Visible=false}cL=cs:CreateColorSlider{
+Name='Color End',Function=function(cV,cW,cX)if cK then cr:SetColor(m.fromHSV(cK.Hue,cK.Sat,cK.Value),m.fromHSV(cV,cW,cX))end end,Darker=true,Visible=false}cM=cs:CreateSlider{Name='Size',Min=0,Max=1,
+Default=0.2,Decimal=100,Function=function(cV)cr:SetSize(cV)end,Darker=true,Visible=false}cN=cs:CreateToggle{Name='Face target',Function=function(cV)Show({cO},cV)Show({cP},cV and cO~=nil and cO.Enabled
+)end,Tooltip='Turns your character toward the target it attacks'}cO=cs:CreateToggle{Name='Show aim direction',Function=function(cV)Show({cP},cV and cN.Enabled)end,Darker=true,Visible=false,Tooltip=
+[[Draws an arrow at your feet pointing where Face target is actually aiming you]]}cP=cs:CreateColorSlider{Name='Aim direction color',DefaultHue=0.44,DefaultSat=1,DefaultValue=1,DefaultOpacity=1,Darker
+=true,Visible=false}cs:CreateToggle{Name='Custom Animation',Function=function(cV)Show({cQ,cS,cR},cV)if cs.Enabled then cs:Toggle()cs:Toggle()end end}local cV={}for cW in aX do if cW~='Normal'then b.
+insert(cV,cW)end end for cW in aY.Poses do b.insert(cV,cW)end b.sort(cV)b.insert(cV,1,'Normal')cQ=cs:CreateDropdown{Name='Animation Mode',List=cV,Darker=true,Visible=false}cR=cs:CreateSlider{Name=
+'Animation Speed',Min=0,Max=2,Default=1,Decimal=10,Darker=true,Visible=false}cS=cs:CreateToggle{Name='No Tween',Darker=true,Visible=false}cs:CreateToggle{Name='Limit to items',Default=true,Function=function(cW)if
+cd.UserInputService.TouchEnabled and cs.Enabled then B(function()cd.LocalPlayer.PlayerGui.MobileUI['2'].Visible=cW end)end end,Tooltip='Only attacks when the sword is held'}cs:CreateToggle{Name='Swing only',Default=true,Tooltip='Only attacks while swinging manually'}local cW=cs.Options ct={Targets=cW.Targets,Sort=cW['Target Mode'],SwingRange=cu,AttackRange=cv,AngleSlider=cW['Max angle'],AirHits=cW[
+'Air hit chance'],SwingTime=cW['Swing time'],AttackSpeed=cW['Attack speed'],MaxTargets={Value=1},FastHits=cW['Fast Hits'],Whitelist=cw,UseSophia=cx,UseWhim=cy,UseNazar=cz,UseUmeko=cA,UseLasso=cB,Legit
+=cC,FireRate=cD,ContinueSwing=cW['Continue swing'],Mouse=cW['Require mouse down'],AFKCheck=cW['AFK check'],Attackable=cW['Attackable check'],Swing=cW['No Swing'],GUI=cW['GUI check'],ShowTarget=cW[
+'Show target'],BoxAttackTween=cE,BoxAttackSpeed=cF,BoxAttackSpeedEnd=cG,BoxSwingColor=cH,BoxAttackColor=cI,TargetParticles=cW['Target particles'],ParticleTexture=cJ,ParticleColor1=cK,ParticleColor2=cL
+,ParticleSize=cM,Face=cN,ShowAim=cO,AimColor=cP,Animation=cW['Custom Animation'],AnimationMode=cQ,AnimationSpeed=cR,AnimationTween=cS,Limit=cW['Limit to items'],LegitAura=cW['Swing only']}cs.Anchor=a5
+.Anchor end)if cc then K.Killaura=cd else G([[[catvape] games/bedwars/main/options/Blatant/Killaura/init failed to load: ]]..z(cd))end end
 		K.Nearest = function(cc)
 			local cd = bX.Controllers.BlockController:getStore()
 			local ce = bX.Controllers.BlockController:getBlockPosition(cc - k.new(21, 21, 21))
@@ -102960,7 +102524,8 @@ Build puts it on every layer instead of only the first, Patch uses it even when 
 							if (dr.Position - c7).Magnitude > dh then
 								continue
 							end
-							if dr:GetAttribute(df) then
+							-- Never break your own team's bed, even when the NoBreak tag sits on its model or the team is unknown.
+							if dr:GetAttribute(df) or (dr.Parent and dr.Parent:GetAttribute(df)) or (dr.Name == "bed" and (de == nil or dr:GetAttribute("Team") == de)) then
 								continue
 							end
 							if not cE.Enabled and dr:GetAttribute("PlacedByUserId") == cl.UserId then
