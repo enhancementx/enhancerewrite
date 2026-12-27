@@ -20,7 +20,7 @@ git -C "%WORK%" status --short
 set /p "OK=Upload these changes? (y/n): "
 if /i not "%OK%"=="y" (echo Cancelled. & goto :done)
 
-git -C "%WORK%" commit -m "Update icons and V4 logo" || (echo Commit failed. If Git asks who you are, set user.name and user.email with git config --global. & goto :fail)
+git -C "%WORK%" commit -m "Sharper, bolder icons" || (echo Commit failed. If Git asks who you are, set user.name and user.email with git config --global. & goto :fail)
 git -C "%WORK%" push origin HEAD || (echo Push failed. Sign in with an account that can write to the repo. & goto :fail)
 echo Upload complete.
 
